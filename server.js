@@ -12,6 +12,7 @@ const DATA = path.resolve(process.env.DATA_DIR || 'data');
 const KEY = process.env.OPENAI_API_KEY;
 const TRANSCRIBE_MODEL = process.env.TRANSCRIBE_MODEL || 'gpt-transcribe';
 const MINUTES_MODEL = process.env.MINUTES_MODEL || 'gpt-5.6-terra';
+const ACTIONS_MODEL = process.env.ACTIONS_MODEL || 'gpt-5.6-luna'; // 話者名を変えるたびに走るので、軽いモデルにする
 const SPEAKERS = process.env.NUM_SPEAKERS || '-1'; // 人数が分かっているなら指定すると精度が上がる。-1 は自動
 const MATCH = +(process.env.SPEAKER_MATCH_THRESHOLD || 0.55); // 声の特徴のコサイン類似度がこれ以上なら、過去に名前を付けた人と推定する
 const MAX_CHUNK_SEC = 300; // 1回の文字起こしに渡す最大長 (25MB 上限に余裕を持たせる)
@@ -19,7 +20,7 @@ const PAD_SEC = 0.15; // 話者境界は数百ms ずれるので、前後に少�
 // 概算料金 (USD)。既定は 2026-11 時点の公式価格 (gpt-transcribe / gpt-5.6-terra)。モデルや単価が変わったら .env で上書きする
 // ponytail: 272K tokens 超の割増 (入力 2 倍・出力 1.5 倍) とキャッシュ割引は見ない。会議 1 本では届かない
 const price = (k, d) => process.env[k] ? +process.env[k] : d;
-const PRICE = { transcribePerMin: price('PRICE_TRANSCRIBE_PER_MIN', 0.0045), minutesIn: price('PRICE_MINUTES_INPUT_PER_1M', 2), minutesOut: price('PRICE_MINUTES_OUTPUT_PER_1M', 12) };
+const PRICE = { transcribePerMin: price('PRICE_TRANSCRIBE_PER_MIN', 0.0045), minutesIn: price('PRICE_MINUTES_INPUT_PER_1M', 2), minutesOut: price('PRICE_MINUTES_OUTPUT_PER_1M', 12), actionsIn: price('PRICE_ACTIONS_INPUT_PER_1M', 0.2), actionsOut: price('PRICE_ACTIONS_OUTPUT_PER_1M', 1.2) };
 const USAGE = path.join(DATA, 'usage.jsonl'); // API 呼び出しの台帳。録画を消しても月次の集計に残す
 const PUBLIC = path.join(import.meta.dirname, 'public');
 const MINUTES_PROMPT = `あなたは会議の議事録作成者です。渡された文字起こし (発言ごとに [hh:mm:ss] 話者N: の形式) から、日本語で端的な Markdown 議事録を作ります。読み手は会議に出ていない人で、「何が決まり、誰が何をするか」を 1 分で把握したい。
@@ -38,6 +39,14 @@ const MINUTES_PROMPT = `あなたは会議の議事録作成者です。渡さ�
 - 文字起こしにない情報を補わない。
 - 話者は必ず「話者N」と書き、名前に置き換えない (名前は利用者が画面で付ける)。話者分離の誤りで同じ人が別の話者になったり、別の人が混ざったりすることがあるので、取り違えが疑われる箇所は担当を断定しない。`;
 
+const ACTIONS_PROMPT = `会議の文字起こし (発言ごとに [hh:mm:ss] 名前: の形式) から、アクションアイテムだけを担当者ごとにまとめます。
+- 会議の中で「誰かがやる」と決まった・頼まれた・自分から引き受けたことだけを拾う。議論や感想、すでに済んだことは含めない。
+- 出力は Markdown のみ。担当者ごとに「### 名前」の見出しを付け、その下に「- 内容 (期限: 〜)」を 1 行 60 文字以内で並べる。期限は文字起こしで分かるときだけ付ける。
+- 名前は文字起こしの表記のまま使う。「話者N」のままの人は「話者N」と書く。同じ名前の発言は同じ人として 1 つにまとめる。
+- 担当が分からないものは「### 担当未定」にまとめ、推測で人に割り当てない。話者分離の誤りで別の人が混ざることがあるので、取り違えが疑われる箇所は担当未定にする。
+- 見出しの順は、アクションアイテムの多い人から。
+- 該当がなければ何も出力しない。前置きや説明は書かない。`;
+
 fs.mkdirSync(DATA, { recursive: true });
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -53,9 +62,9 @@ async function dirSize(d) {
   const sizes = await Promise.all(ents.filter(e => e.isFile()).map(e => fsp.stat(path.join(e.parentPath, e.name)).then(s => s.size, () => 0)));
   return sizes.reduce((a, b) => a + b, 0);
 }
-export function monthly(entries) { // 月ごと・API ごとの合計 USD。古い月から
+export function monthly(entries) { // 月ごと・API ごとの合計 USD。古い月から。アクションアイテムの更新 (api: 'actions') は議事録に含める
   const m = {};
-  for (const e of entries) { const k = stamp(e.at).slice(0, 7); (m[k] ??= { month: k, transcribe: 0, minutes: 0 })[e.api] += e.usd || 0; }
+  for (const e of entries) { const k = stamp(e.at).slice(0, 7); (m[k] ??= { month: k, transcribe: 0, minutes: 0 })[e.api === 'transcribe' ? 'transcribe' : 'minutes'] += e.usd || 0; }
   return Object.values(m).sort((a, b) => a.month.localeCompare(b.month));
 }
 const stamp = iso => new Date(iso).toLocaleString('sv-SE', { timeZone: process.env.TZ || 'Asia/Tokyo' }).slice(0, 16); // 2026-11-03 20:15
@@ -80,6 +89,38 @@ async function summarize(transcript) {
   ] });
   const j = await openai('/chat/completions', body, { 'Content-Type': 'application/json' });
   return { text: j.choices[0].message.content, usage: j.usage };
+}
+// 議事録の「## title」の節を body に差し替える。body が空なら節ごと消す。無ければ「## 論点」の前、それも無ければ末尾に足す
+export function setSection(md, title, body) {
+  const lines = md.replace(/\n+$/, '').split('\n'), head = `## ${title}`, at = lines.indexOf(head);
+  const block = body.trim() ? [head, body.trim(), ''] : [];
+  if (at >= 0) { const next = lines.findIndex((l, i) => i > at && l.startsWith('## ')); lines.splice(at, (next < 0 ? lines.length : next) - at, ...block); }
+  else { const at2 = lines.findIndex(l => l.startsWith('## 論点')); if (at2 >= 0) lines.splice(at2, 0, ...block); else lines.push('', ...block); }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n*$/, '\n');
+}
+// 話者名が変わったら、名前を当てた文字起こしからアクションアイテムの節だけを軽いモデルで作り直す。連続して変えられたら、走っている分が終わってからもう一度だけ走る
+const running = new Map(); // id → 走行中に追加の依頼があったか
+async function refreshActions(id) {
+  if (running.has(id)) return running.set(id, true);
+  running.set(id, false);
+  try {
+    do {
+      running.set(id, false);
+      const d = dir(id), meta = await readMeta(id), [transcript, minutes] = await Promise.all([readText(path.join(d, 'transcript.txt')), readText(path.join(d, 'minutes.md'))]);
+      if (!transcript || !minutes || !KEY) break;
+      await patchMeta(id, { actions: 'updating' });
+      const body = JSON.stringify({ model: ACTIONS_MODEL, verbosity: 'low', messages: [
+        { role: 'system', content: ACTIONS_PROMPT },
+        { role: 'user', content: transcript.replace(/話者\d+/g, k => meta.speakers?.[k] || k) },
+      ] });
+      const j = await openai('/chat/completions', body, { 'Content-Type': 'application/json' });
+      const inT = j.usage?.prompt_tokens || 0, outT = j.usage?.completion_tokens || 0;
+      await logUsage({ id, api: 'actions', model: ACTIONS_MODEL, inputTokens: inT, outputTokens: outT, usd: (inT * PRICE.actionsIn + outT * PRICE.actionsOut) / 1e6 });
+      await fsp.writeFile(path.join(d, 'minutes.md'), setSection(minutes, 'アクションアイテム', j.choices[0].message.content));
+      await patchMeta(id, { actions: 'done', actionsError: null });
+    } while (running.get(id));
+  } catch (e) { await patchMeta(id, { actions: 'error', actionsError: String(e.message || e).slice(0, 300) }).catch(() => {}); }
+  finally { running.delete(id); }
 }
 // 話者区間 → 文字起こし単位。同じ話者の近い区間はつなぎ、短すぎる区間は直前に吸収し、長すぎる区間は割る。
 export function makeChunks(turns) {
@@ -172,7 +213,8 @@ async function processRecording(id) {
       usd: (inT * PRICE.minutesIn + outT * PRICE.minutesOut) / 1e6 });
     await fsp.writeFile(path.join(d, 'minutes.md'), minutes);
     const t = minutes.match(/^#\s+(.+)$/m)?.[1].trim(); // 1行目の「# タイトル」。再処理しても createdAt から組み直すので重ならない
-    await patchMeta(id, { status: 'done', warning, title: t ? `${stamp(meta.createdAt)} ${t}` : stamp(meta.createdAt) });
+    const done = await patchMeta(id, { status: 'done', warning, title: t ? `${stamp(meta.createdAt)} ${t}` : stamp(meta.createdAt), actions: null });
+    if (Object.keys(done.speakers || {}).length) refreshActions(id); // 推定で名前が付いたなら、担当者ごとの形にしておく
   } catch (e) {
     await patchMeta(id, { status: 'error', error: String(e.stderr?.slice(-500) || e.message || e) });
   }
@@ -229,7 +271,9 @@ async function route(req, res) {
     if (!body || typeof body !== 'object' || Object.entries(body).some(([k, v]) => !/^話者\d+$/.test(k) || typeof v !== 'string' || v.length > 50)) throw new HttpError(400, 'bad speakers');
     const speakers = Object.fromEntries(Object.entries({ ...meta.speakers, ...body }).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
     const guessed = Object.fromEntries(Object.entries(meta.guessed || {}).filter(([k]) => !(k in body)));
-    return send(res, 200, await patchMeta(g[1], { speakers, guessed }));
+    const saved = await patchMeta(g[1], { speakers, guessed, ...(KEY && await readText(path.join(dir(g[1]), 'minutes.md')) ? { actions: 'updating' } : {}) });
+    if (saved.actions === 'updating') refreshActions(g[1]); // 待たない。進捗は meta.actions
+    return send(res, 200, saved);
   }
   if ((g = p.match(/^\/api\/recordings\/([\w-]+)\/(chunk|finish|reprocess)$/)) && m === 'POST') {
     const id = g[1]; await readMeta(id);
