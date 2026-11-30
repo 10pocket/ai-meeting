@@ -299,6 +299,9 @@ export const server = http.createServer(async (req, res) => {
 // 再起動で途中になった処理は error にして、UI の「再処理」で拾わせる
 for (const id of fs.readdirSync(DATA)) {
   const fp = path.join(DATA, id, 'meta.json');
-  if (fs.existsSync(fp) && JSON.parse(fs.readFileSync(fp, 'utf8')).status === 'processing') await patchMeta(id, { status: 'error', error: 'interrupted by restart' });
+  if (!fs.existsSync(fp)) continue;
+  const m = JSON.parse(fs.readFileSync(fp, 'utf8'));
+  if (m.status === 'processing') await patchMeta(id, { status: 'error', error: 'interrupted by restart' });
+  else if (m.actions === 'updating') refreshActions(id); // アクションアイテムの作り直し中に落ちた分は、やり直す
 }
 server.listen(PORT, '0.0.0.0', () => console.log(`ai-meeting http://0.0.0.0:${server.address().port} data=${DATA} key=${KEY ? 'set' : 'MISSING'}`));
