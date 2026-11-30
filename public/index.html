@@ -133,7 +133,7 @@ const badge = s => `<span class="badge st-${s}">${ST[s] || s}</span>`;
 let current = location.hash.slice(1), items = [], rec = null;
 const usd = n => n == null ? '単価未設定' : '$' + n.toFixed(3);
 const mb = n => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : (n / 1e6).toFixed(1) + ' MB';
-const API = { transcribe: '文字起こし', minutes: '議事録' };
+const API = { transcribe: '文字起こし', minutes: '議事録', actions: 'アクションアイテム更新' };
 const named = t => t && t.replace(/話者\d+/g, k => rec.speakers?.[k] || k); // 表示とコピーにだけ話者名を当てる。ファイルは話者N のまま
 // 話者を押せる文字にする。押すとその場で名前を入力できる。声から推定した名前は斜体に「?」を付ける
 const chip = k => { const g = rec.guessed?.[k];
@@ -190,7 +190,7 @@ async function show(id) {
     </div>
     ${/話者\d/.test(r.transcript) ? `<p class="note" id="spk-msg" role="status">議事録・文字起こしの話者を押すと名前を付けられる。候補は過去に付けた名前。</p>
 ` : ''}
-    ${r.minutes ? `<section class="panel"><header><h3>議事録</h3><div class="copy-tools"><span id="copy-msg" role="status"></span><button class="btn btn-copy" data-act="copy" title="Markdown をコピー" aria-label="Markdown をコピー"><svg class="i-clip" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg><svg class="i-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg></button></div></header><div class="md">${chips(md(r.minutes))}</div></section>` : ''}
+    ${r.minutes ? `<section class="panel"><header><h3>議事録</h3><div class="copy-tools"><span id="act-msg" class="note" role="status"></span><span id="copy-msg" role="status"></span><button class="btn btn-copy" data-act="copy" title="Markdown をコピー" aria-label="Markdown をコピー"><svg class="i-clip" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg><svg class="i-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg></button></div></header><div class="md">${chips(md(r.minutes))}</div></section>` : ''}
     <section class="panel"><header><h3>利用料とサイズ</h3></header><div class="body">
       <div class="stats"><div><div class="stat-label">概算利用料</div><div class="stat-value">${r.usage.length ? usd(total) : '—'}</div></div>
         <div><div class="stat-label">保存サイズ</div><div class="stat-value">${mb(r.bytes)}</div></div></div>
@@ -201,9 +201,28 @@ async function show(id) {
     </div></section>
     ${r.transcript ? `<section class="panel"><header><h3>文字起こし</h3></header><pre>${chips(esc(r.transcript))}</pre></section>` : ''}`;
   // [hh:mm:ss] を押せるチップにする。押すと動画がその位置へ飛ぶ
-  $('#main').querySelectorAll('.panel pre, .md').forEach(pre => pre.innerHTML = pre.innerHTML.replace(/\[(\d\d):(\d\d):(\d\d)\]/g,
-    (m, h, mi, s) => `<button type="button" class="ts" data-t="${h * 3600 + mi * 60 + +s}">${m.slice(1, -1)}</button>`));
+  tsChips($('#main'));
+  watchActions();
   loadList();
+}
+const tsChips = root => root.querySelectorAll('.panel pre, .md').forEach(pre => pre.innerHTML = pre.innerHTML.replace(/\[(\d\d):(\d\d):(\d\d)\]/g,
+  (m, h, mi, s) => `<button type="button" class="ts" data-t="${h * 3600 + mi * 60 + +s}">${m.slice(1, -1)}</button>`));
+// 話者名を変えると、サーバーがアクションアイテムを担当者ごとに作り直す。終わるまで見て、議事録の本文だけ差し替える (全体を描き直すと動画が読み直される)
+async function watchActions() {
+  const id = current, msg = $('#act-msg');
+  if (rec?.actions !== 'updating' || !msg || watchActions.id === id) return;
+  watchActions.id = id; msg.className = 'note'; msg.textContent = 'アクションアイテムを更新中…';
+  while (current === id) {
+    await new Promise(r => setTimeout(r, 2000));
+    const n = await api('/recordings/' + id);
+    if (current !== id || n.actions === 'updating') continue;
+    rec.minutes = n.minutes; rec.actions = n.actions;
+    const box = $('#main .md');
+    if (box) { box.innerHTML = chips(md(n.minutes)); tsChips(box.closest('.panel')); }
+    msg.className = n.actions === 'error' ? 'note err' : 'note'; msg.textContent = n.actions === 'error' ? `アクションアイテムを更新できませんでした: ${n.actionsError}` : '';
+    break;
+  }
+  watchActions.id = null;
 }
 $('#main').addEventListener('click', async e => {
   const ts = e.target.closest('.ts'), b = e.target.closest('[data-act]'), sp = e.target.closest('.spk');
@@ -239,9 +258,9 @@ function editSpeaker(el) {
     if (name.trim() === cur && !guessed) return closePop();
     const r = await fetch(`/api/recordings/${current}/speakers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [k]: name }) });
     if (r.ok) { // 画面ごと描き直すと動画が読み直されて高さが 0 になり、スクロールが飛ぶ。話者名のボタンだけ差し替える
-      ({ speakers: rec.speakers, guessed: rec.guessed } = await r.json()); if (name.trim() && !rec.names.includes(name.trim())) rec.names.push(name.trim());
+      ({ speakers: rec.speakers, guessed: rec.guessed, actions: rec.actions } = await r.json()); if (name.trim() && !rec.names.includes(name.trim())) rec.names.push(name.trim());
       document.querySelectorAll(`.spk[data-spk="${k}"]`).forEach(c => c.outerHTML = chip(k));
-      closePop(); return $(`.spk[data-spk="${k}"]`)?.focus();
+      watchActions(); closePop(); return $(`.spk[data-spk="${k}"]`)?.focus();
     }
     const note = pop.querySelector('.note'); note.className = 'note err'; note.textContent = `保存できません: ${(await r.json()).error}`;
   };

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 process.env.PORT = '0';
 process.env.DATA_DIR = fs.mkdtempSync('/tmp/ai-meeting-test-');
 delete process.env.OPENAI_API_KEY;
-const { server, makeChunks, monthly, guessSpeakers } = await import('./server.js');
+const { server, makeChunks, monthly, guessSpeakers, setSection } = await import('./server.js');
 import { once } from 'node:events';
 if (!server.address()) await once(server, 'listening');
 server.unref();
@@ -65,4 +65,12 @@ test('guessSpeakers: 似ている順に 1 人 1 名、しきい値未満は当�
     [{ name: '山田', vec: [1, 0, 0] }, { name: '山田', vec: [0.95, 0.05, 0] }, { name: '田中', vec: [0.8, 0.6, 0] }], 0.5);
   assert.deepEqual(Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.name])), { 話者1: '山田', 話者2: '田中' });
   assert.equal(g.話者1.sim, 1);
+});
+
+test('setSection: 差し替え・削除・挿入', () => {
+  const md = '# 題\n## 概要\nA\n## アクションアイテム\n- x\n## 論点\n- y\n';
+  assert.equal(setSection(md, 'アクションアイテム', '### 山田\n- z'), '# 題\n## 概要\nA\n## アクションアイテム\n### 山田\n- z\n\n## 論点\n- y\n');
+  assert.equal(setSection(md, 'アクションアイテム', ''), '# 題\n## 概要\nA\n## 論点\n- y\n');
+  assert.equal(setSection('# 題\n## 概要\nA\n## 論点\n- y\n', 'アクションアイテム', '- n'), '# 題\n## 概要\nA\n## アクションアイテム\n- n\n\n## 論点\n- y\n');
+  assert.equal(setSection('# 題\n## 概要\nA\n', 'アクションアイテム', '- n'), '# 題\n## 概要\nA\n\n## アクションアイテム\n- n\n');
 });
