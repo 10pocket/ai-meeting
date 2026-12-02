@@ -293,7 +293,10 @@ export const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') return res.end();
-  try { await route(req, res); } catch (e) { send(res, e.status || 500, { error: e.message }); }
+  try { await route(req, res); } catch (e) {
+    if (!e.status) console.error(req.method, req.url, e); // 想定外の失敗だけ残す (404 などは出さない)
+    if (res.headersSent) res.destroy(); else send(res, e.status || 500, { error: e.message }); // 送り始めた後は JSON を書けない。書こうとして落ちていた
+  }
 });
 
 // 再起動で途中になった処理は error にして、UI の「再処理」で拾わせる
