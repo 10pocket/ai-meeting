@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const PORT = +(process.env.PORT || 8790);
+// 既定は loopback だけ。コンテナの中では compose.yaml が 0.0.0.0 を渡す。
+const HOST = process.env.HOST || '127.0.0.1';
 const DATA = path.resolve(process.env.DATA_DIR || 'data');
 const KEY = process.env.OPENAI_API_KEY;
 const TRANSCRIBE_MODEL = process.env.TRANSCRIBE_MODEL || 'gpt-transcribe';
@@ -307,4 +309,4 @@ for (const id of fs.readdirSync(DATA)) {
   if (m.status === 'processing') await patchMeta(id, { status: 'error', error: 'interrupted by restart' });
   else if (m.actions === 'updating') refreshActions(id); // アクションアイテムの作り直し中に落ちた分は、やり直す
 }
-server.listen(PORT, '0.0.0.0', () => console.log(`ai-meeting http://0.0.0.0:${server.address().port} data=${DATA} key=${KEY ? 'set' : 'MISSING'}`));
+server.listen(PORT, HOST, () => console.log(`ai-meeting http://${HOST}:${server.address().port} data=${DATA} key=${KEY ? 'set' : 'MISSING'}`));

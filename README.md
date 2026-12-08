@@ -26,31 +26,19 @@ Node 側は依存パッケージなし (Node 24 の fetch / FormData / node:test
 
 ## 常駐
 
-docker compose ([compose.yaml](compose.yaml)) を systemd の user unit から起動する。
+起動と入口は lan の決まりに従う（`~/ishikuro-shunsuke/lan/README.md` を読む）。このリポには unit も route も置かない。
 
 ```sh
 cp .env.example .env            # OPENAI_API_KEY と HF_TOKEN を入れる
-mkdir -p ~/ai-meeting/volume ~/.config/systemd/user
-ln -s "$PWD/ai-meeting.service" ~/.config/systemd/user/ai-meeting.service
-systemctl --user daemon-reload
-systemctl --user enable --now ai-meeting
+mkdir -p ~/ai-meeting/volume
+~/ishikuro-shunsuke/lan/lan up ai-meeting   # docker compose up -d --build
 ```
 
 - `HF_TOKEN` は話者分離のモデルを取るのに使う。[pyannote/speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) のページで利用条件に同意し、read 権限のトークンを作る。モデルは初回に `~/ai-meeting/volume/hf/` へ保存される。
 - 参加人数が分かっているなら `.env` の `NUM_SPEAKERS` に書くと精度が上がる。省略すると自動で数える。
-- `ai-meeting.service` の `WorkingDirectory` は、この作業コピーの置き場に合わせて書き換える。
 - 出すのは `127.0.0.1:8790` だけ。認証は無いので Caddy より外に出さない。
-- 状態: `systemctl --user status ai-meeting` / `journalctl --user -u ai-meeting -f`
-- `.env` を変えたら `systemctl --user restart ai-meeting`
-
-Caddy には、`/etc/caddy/Caddyfile` の自分のドメインのブロック内に次を追加し、`sudo systemctl reload caddy` で反映する。
-
-```
-	@ai-meeting host ai-meeting.example.com
-	handle @ai-meeting {
-		reverse_proxy 127.0.0.1:8790
-	}
-```
+- 状態: `~/ishikuro-shunsuke/lan/lan status` / `docker compose logs -f`
+- `.env` を変えたら `docker compose restart`
 
 ## Chrome 拡張
 

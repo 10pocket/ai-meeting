@@ -14,6 +14,8 @@ services:
       TZ: Asia/Tokyo
       DATA_DIR: /data
       PORT: "8790"
+      # コンテナの外から届くように。ホスト側は下の ports で loopback に絞る。
+      HOST: 0.0.0.0
       HF_HOME: /data/hf
     volumes:
       - .:/app
@@ -22,4 +24,4 @@ services:
     ports:
       # API に認証はない。ホストの loopback だけに出す (外向きは caddy が持つ)。
       - "127.0.0.1:8790:8790"
-    restart: "no"
+    restart: unless-stopped
